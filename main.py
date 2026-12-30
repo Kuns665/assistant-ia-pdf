@@ -20,16 +20,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Taille maximale : 10 Mo
+
 TAILLE_MAX_PDF = 10 * 1024 * 1024
 
-# Nombre maximal de passages transmis à Groq
+
 MAX_PASSAGES = 12
 
 
-# --------------------------------------------------
-# 1. Normalisation et tokenisation
-# --------------------------------------------------
 
 def normaliser(texte):
     texte = texte.lower()
@@ -48,9 +45,6 @@ def mots(texte):
     return re.findall(r"\b\w+\b", texte)
 
 
-# --------------------------------------------------
-# 2. Extraction et découpage du PDF
-# --------------------------------------------------
 
 def decouper(contenu, taille=1000, chevauchement=250):
 
@@ -89,9 +83,6 @@ def decouper(contenu, taille=1000, chevauchement=250):
     return passages
 
 
-# --------------------------------------------------
-# 3. Détection des questions générales
-# --------------------------------------------------
 
 def est_question_generale(question):
 
@@ -118,9 +109,6 @@ def est_question_generale(question):
     return any(expression in q for expression in expressions)
 
 
-# --------------------------------------------------
-# 4. Enrichissement des questions
-# --------------------------------------------------
 
 def enrichir_question(question):
 
@@ -184,17 +172,46 @@ def enrichir_question(question):
     return question + " " + " ".join(supplementaires)
 
 
-# --------------------------------------------------
-# 5. Recherche des passages pertinents
-# --------------------------------------------------
 
 def rechercher_passages(passages, question):
 
     if not passages:
         return []
 
-    # Pour les questions générales, prendre des passages
-    # répartis dans le document afin de couvrir ses sections.
+    q = normaliser(question)
+
+
+    if any(m in q for m in ["objectif", "but", "finalite"]):
+
+        pages_objectifs = set()
+
+        for passage in passages:
+
+            texte = normaliser(passage["texte"])
+
+            if (
+                "objectifs du projet" in texte
+                or "objectif du projet" in texte
+            ):
+
+                page_titre = passage["page"]
+
+
+                pages_objectifs.add(page_titre)
+                pages_objectifs.add(page_titre + 1)
+
+        if pages_objectifs:
+
+            selection_objectifs = [
+                passage["contenu"]
+                for passage in passages
+                if passage["page"] in pages_objectifs
+            ]
+
+            if selection_objectifs:
+                return selection_objectifs
+
+
     if est_question_generale(question):
 
         if len(passages) <= MAX_PASSAGES:
@@ -213,7 +230,7 @@ def rechercher_passages(passages, question):
             for i in selection
         ]
 
-    # Recherche BM25
+
     corpus = [mots(p["texte"]) for p in passages]
 
     bm25 = BM25Okapi(corpus)
@@ -223,8 +240,6 @@ def rechercher_passages(passages, question):
 
     scores = bm25.get_scores(tokens_question)
 
-    # Ne pas éliminer les passages uniquement parce que
-    # leur score BM25 est nul ou négatif.
     classement = sorted(
         range(len(passages)),
         key=lambda i: scores[i],
@@ -233,29 +248,30 @@ def rechercher_passages(passages, question):
 
     selection = set(classement[:MAX_PASSAGES])
 
-    # Ajouter les passages voisins pour conserver le contexte.
+
     for i in list(selection):
 
         if scores[i] > 0:
+
             if i > 0:
                 selection.add(i - 1)
 
             if i + 1 < len(passages):
                 selection.add(i + 1)
 
-    # Recherche ciblée des sections importantes.
-    q = normaliser(question)
 
     termes_cibles = []
 
     if "objectif" in q:
+
         termes_cibles = [
             "objectif general",
             "objectifs specifiques",
             "objectifs du projet"
         ]
 
-    elif "montant" in q or "prix" in q or "somme" in q:
+    elif any(m in q for m in ["montant", "prix", "somme"]):
+
         termes_cibles = [
             "montant",
             "total",
@@ -263,9 +279,11 @@ def rechercher_passages(passages, question):
         ]
 
     elif "hypothese" in q:
+
         termes_cibles = ["hypothese"]
 
     elif "conclusion" in q:
+
         termes_cibles = ["conclusion"]
 
     for i, passage in enumerate(passages):
@@ -275,15 +293,13 @@ def rechercher_passages(passages, question):
         if any(terme in texte for terme in termes_cibles):
             selection.add(i)
 
-    # Conserver les meilleurs passages si la sélection
-    # dépasse la limite autorisée.
     selection = sorted(
         selection,
         key=lambda i: scores[i],
         reverse=True
     )[:MAX_PASSAGES]
 
-    # Remettre les passages dans l'ordre du document.
+
     selection.sort()
 
     return [
@@ -291,10 +307,6 @@ def rechercher_passages(passages, question):
         for i in selection
     ]
 
-
-# --------------------------------------------------
-# 6. Route d'accueil
-# --------------------------------------------------
 
 @app.get("/")
 def accueil():
@@ -305,11 +317,6 @@ def accueil():
         "taille_max_pdf_mo": 10
     }
 
-
-# --------------------------------------------------
-# 7. Route de question / réponse
-# --------------------------------------------------
-
 @app.post("/ask")
 def ask(
     fichier: UploadFile = File(...),
@@ -319,39 +326,46 @@ def ask(
     contenu = fichier.file.read()
 
     if len(contenu) > TAILLE_MAX_PDF:
+
         raise HTTPException(
             status_code=413,
             detail="PDF trop gros (10 Mo maximum)."
         )
 
     if not contenu:
+
         raise HTTPException(
             status_code=400,
             detail="Le fichier PDF est vide."
         )
 
     if not fichier.filename.lower().endswith(".pdf"):
+
         raise HTTPException(
             status_code=400,
             detail="Veuillez envoyer un fichier PDF."
         )
 
     if not question.strip():
+
         raise HTTPException(
             status_code=400,
             detail="Veuillez saisir une question."
         )
 
     try:
+
         passages = decouper(contenu)
 
     except Exception as e:
+
         raise HTTPException(
             status_code=400,
             detail=f"PDF illisible : {str(e)}"
         )
 
     if not passages:
+
         raise HTTPException(
             status_code=400,
             detail="Aucun texte trouvé dans le PDF. "
@@ -368,14 +382,11 @@ def ask(
     cle = os.environ.get("GROQ_API_KEY")
 
     if not cle:
+
         raise HTTPException(
             status_code=500,
             detail="La clé API Groq est absente."
         )
-
-    # --------------------------------------------------
-    # 8. Appel du modèle Groq
-    # --------------------------------------------------
 
     try:
 
@@ -446,12 +457,14 @@ Analyse les extraits et réponds précisément.
         )
 
     except requests.RequestException as e:
+
         raise HTTPException(
             status_code=502,
             detail=f"Connexion à Groq impossible : {str(e)}"
         )
 
     if reponse.status_code != 200:
+
         raise HTTPException(
             status_code=502,
             detail=f"Erreur Groq {reponse.status_code} : "
@@ -459,9 +472,11 @@ Analyse les extraits et réponds précisément.
         )
 
     try:
+
         texte = reponse.json()["choices"][0]["message"]["content"]
 
     except (KeyError, IndexError, ValueError):
+
         raise HTTPException(
             status_code=502,
             detail="Réponse Groq invalide."
